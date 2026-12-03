@@ -511,6 +511,7 @@ details.panel>summary{cursor:pointer;display:flex;gap:8px;align-items:center;fle
 @media (max-width:760px){.ncp-row{grid-template-columns:24px minmax(0,1fr)}.ncp-row .ncp-seg,.ncp-row .ncp-nt{grid-column:2}.ncp-seg button{flex:1}[data-view=ncp] .form-grid{grid-template-columns:1fr!important}}
 /* Planner */
 .job-grp td{background:var(--panel-2);font-weight:700;font-size:13px;padding-top:8px;padding-bottom:6px}
+.qr-shipbar{margin-top:12px;padding-top:12px;border-top:1px solid var(--line);align-items:flex-end}
 .qr-desc{background:none;border:0;padding:2px 0;color:var(--ink);text-align:left;cursor:pointer;font:inherit;border-bottom:1px dashed var(--line);max-width:260px}
 .qr-desc-in{width:100%;min-width:180px;padding:4px 6px}
 .pk-bar{height:8px;background:var(--panel-2);border-radius:4px;overflow:hidden;min-width:90px}
@@ -833,6 +834,14 @@ details.panel>summary{cursor:pointer;display:flex;gap:8px;align-items:center;fle
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <div id="printRoot"></div>
 <input type="file" id="fileImport" accept=".xlsx,.xls,.csv" hidden>
+<dialog id="loadDlg">
+  <form method="dialog">
+    <div class="dlg-head"><h3>Load this spreadsheet</h3><button class="btn ghost sm" value="">Cancel</button></div>
+    <div class="dlg-body"><p id="loadDlgText" style="margin-top:0"></p>
+      <p class="muted small" style="margin-bottom:0"><b>Replace</b> makes the list here exactly what’s in the spreadsheet: rows that aren’t in it are removed (from synced devices too), and edits in it are kept. <b>Add new rows only</b> keeps everything here and adds what’s missing.</p></div>
+    <div class="dlg-foot"><button class="btn" value="add">Add new rows only</button><button class="btn primary" value="replace">Replace with the spreadsheet</button></div>
+  </form>
+</dialog>
 
 <dialog id="camDlg">
   <div class="dlg-head"><h3>Scan QR code</h3><button class="btn ghost sm" type="button" data-act="cam-close">Close</button></div>
@@ -1285,8 +1294,8 @@ function logSheet(wb, name, tableName, headers, widths, rows) {
 const qrOrder = (a, b) => String(a.job || '').trim().localeCompare(String(b.job || '').trim(), undefined, { numeric: true, sensitivity: 'base' }) || b.ts.localeCompare(a.ts);
 function qrWorkbook(list) {
   const wb = new ExcelJS.Workbook(); wb.creator = 'Shop Floor Portal';
-  const rows = [...list].sort((a, b) => String(a.job || '').trim().localeCompare(String(b.job || '').trim(), undefined, { numeric: true, sensitivity: 'base' }) || a.ts.localeCompare(b.ts)).map(r => [r.ts, r.job, r.skid, r.serial, r.by || '', r.desc || '']);
-  logSheet(wb, 'Job_QR_Log', 'JobQRLogTable', ['Timestamp', 'JobNumber', 'EquipmentOrSkidNumber', 'QRSerial', 'ScannedBy', 'EquipmentDescription'], [20, 16, 24, 30, 12, 36], rows);
+  const rows = [...list].sort((a, b) => String(a.job || '').trim().localeCompare(String(b.job || '').trim(), undefined, { numeric: true, sensitivity: 'base' }) || a.ts.localeCompare(b.ts)).map(r => [r.ts, r.job, r.skid, r.serial, r.by || '', r.desc || '', r.ship || '', r.shipDate || '']);
+  logSheet(wb, 'Job_QR_Log', 'JobQRLogTable', ['Timestamp', 'JobNumber', 'EquipmentOrSkidNumber', 'QRSerial', 'ScannedBy', 'EquipmentDescription', 'ShippedToBuilding', 'ShipDate'], [20, 16, 24, 30, 12, 36, 18, 12], rows);
   return wb;
 }
 function compWorkbook(list) {
@@ -1434,7 +1443,7 @@ function packetWorkbook(jobNo) {
   const wb = new ExcelJS.Workbook(); wb.creator = 'Shop Floor Portal';
   const q = S.qr.filter(r => keyOf(r.job) === k).sort((a, b) => a.ts.localeCompare(b.ts));
   const c = S.comp.filter(r => keyOf(r.job) === k).sort((a, b) => a.ts.localeCompare(b.ts));
-  logSheet(wb, 'Skid QR Serials', 'SkidSerials', ['Timestamp', 'JobNumber', 'EquipmentOrSkidNumber', 'QRSerial', 'ScannedBy', 'EquipmentDescription'], [20, 16, 24, 30, 12, 36], q.map(r => [r.ts, r.job, r.skid, r.serial, r.by || '', r.desc || '']));
+  logSheet(wb, 'Skid QR Serials', 'SkidSerials', ['Timestamp', 'JobNumber', 'EquipmentOrSkidNumber', 'QRSerial', 'ScannedBy', 'EquipmentDescription', 'ShippedToBuilding', 'ShipDate'], [20, 16, 24, 30, 12, 36, 18, 12], q.map(r => [r.ts, r.job, r.skid, r.serial, r.by || '', r.desc || '', r.ship || '', r.shipDate || '']));
   logSheet(wb, 'Component Serials', 'ComponentSerials', ['Timestamp', 'JobNumber', 'EquipmentOrSkidNumber', 'ComponentName', 'ComponentSerial', 'ScannedBy'], [20, 16, 24, 34, 30, 12], c.map(r => [r.ts, r.job, r.skid, r.name, r.serial, r.by || '']));
   const job = S.jobs[k];
   if (job) punchSheet(wb, job);
@@ -1461,33 +1470,66 @@ function cellText(v) {
 const qrSig = r => keyOf([r.ts, r.job, r.skid, r.serial].join('|'));
 const compSig = r => keyOf([r.ts, r.job, r.skid, r.name, r.serial].join('|'));
 
-async function importXlsx(buf, kind, quiet) {
+/** rows of a saved QR / component log workbook, as records */
+async function readLogRows(buf, kind) {
   const wb = new ExcelJS.Workbook();
-  try { await wb.xlsx.load(buf); } catch { if (!quiet) toast('That file isn’t a readable .xlsx workbook.', { kind: 'bad' }); return 0; }
+  try { await wb.xlsx.load(buf); } catch { return { err: 'That file isn’t a readable .xlsx workbook.' }; }
   const ws = wb.getWorksheet(kind === 'qr' ? 'Job_QR_Log' : 'Component_Serial_Log') || wb.worksheets[0];
-  if (!ws) return 0;
+  if (!ws) return { err: 'That workbook has no sheets.' };
   const head = {};
   ws.getRow(1).eachCell((c, i) => head[cellText(c.value).replace(/[\s_]/g, '').toLowerCase()] = i);
   const col = (...names) => names.map(n => head[n]).find(Boolean);
   const cTs = col('timestamp'), cJob = col('jobnumber'), cSkid = col('equipmentorskidnumber', 'skidnumber', 'equipmentnumber'), cBy = col('scannedby');
   const cSer = kind === 'qr' ? col('qrserial', 'qrserialnumber', 'serial') : col('componentserial', 'serial');
   const cName = col('componentname', 'designation', 'name'), cDesc = col('equipmentdescription', 'description');
-  if (!cSer) { if (!quiet) toast('Couldn’t find a serial number column in that sheet.', { kind: 'bad' }); return 0; }
-  const list = kind === 'qr' ? S.qr : S.comp, sig = kind === 'qr' ? qrSig : compSig;
-  const have = new Set(list.map(sig));
-  let added = 0;
+  const cShip = col('shippedtobuilding', 'shippedtobldg', 'shippedbuilding', 'shipped'), cShipD = col('shipdate', 'shippeddate');
+  if (!cSer) return { err: 'Couldn’t find a serial number column in that sheet.' };
+  const recs = [];
   ws.eachRow((row, i) => {
     if (i === 1) return;
-    const g = c => c ? cellText(row.getCell(c).value) : '';
+    const g = c => c ? cellText(row.getCell(c).value).trim() : '';
     const rec = { id: uid(), ts: g(cTs) || stamp(), job: g(cJob), skid: g(cSkid), serial: g(cSer), by: g(cBy) };
+    if (!rec.serial) return;
     if (kind === 'comp') rec.name = g(cName);
-    if (kind === 'qr' && g(cDesc)) rec.desc = g(cDesc);
-    if (rec.serial && rec.desc && have.has(sig(rec))) { const m = list.find(x => sig(x) === sig(rec)); if (m && !m.desc) { m.desc = rec.desc; m.updatedAt = Date.now(); added++; } return; }
-    if (!rec.serial || have.has(sig(rec))) return;
-    list.push(rec); have.add(sig(rec)); added++;
+    if (kind === 'qr') { if (g(cDesc)) rec.desc = g(cDesc); if (g(cShip)) rec.ship = g(cShip); if (g(cShipD)) rec.shipDate = g(cShipD); }
+    recs.push(rec);
   });
-  if (added) { commit(kind); }
+  return { recs };
+}
+/** add the file's rows that aren't here yet (and fill in details missing here) */
+function mergeLogRows(kind, recs) {
+  const list = kind === 'qr' ? S.qr : S.comp, sig = kind === 'qr' ? qrSig : compSig;
+  const have = new Map(list.map(r => [sig(r), r]));
+  let added = 0;
+  for (const rec of recs) {
+    const m = have.get(sig(rec));
+    if (m) { let ch = false; for (const k of ['desc', 'ship', 'shipDate']) if (rec[k] && !m[k]) { m[k] = rec[k]; ch = true; } if (ch) { m.updatedAt = Date.now(); added++; } continue; }
+    list.push(rec); have.set(sig(rec), rec); added++;
+  }
+  if (added) commit(kind);
   return added;
+}
+/** make this device's list exactly the file: matching rows keep their place, others go (and stay gone on other devices) */
+function replaceLogRows(kind, recs) {
+  const key = kind === 'qr' ? 'qr' : 'comp', list = S[key], sig = kind === 'qr' ? qrSig : compSig;
+  const before = list.slice(), now = Date.now();
+  const mine = new Map(list.map(r => [sig(r), r]));
+  const next = [], used = new Set();
+  for (const rec of recs) {
+    const m = mine.get(sig(rec));
+    if (m && !used.has(m.id)) { used.add(m.id); const o = Object.assign({}, m); delete o.desc; delete o.ship; delete o.shipDate; next.push(Object.assign(o, rec, { id: m.id, updatedAt: now })); }
+    else next.push(Object.assign(rec, { updatedAt: now }));
+  }
+  const removed = before.filter(r => !used.has(r.id));
+  removed.forEach(r => S.deleted[r.id] = now);
+  S[key] = next;
+  commit(kind);
+  return { before, removed, count: next.length };
+}
+async function importXlsx(buf, kind, quiet) {
+  const r = await readLogRows(buf, kind);
+  if (r.err) { if (!quiet) toast(r.err, { kind: 'bad' }); return 0; }
+  return mergeLogRows(kind, r.recs);
 }
 
 // ============================================================
@@ -1738,16 +1780,17 @@ function logTable(kind) {
   list = [...list].sort(isQ ? qrOrder : (a, b) => b.ts.localeCompare(a.ts));
   const total = isQ ? S.qr.length : S.comp.length;
   const perJob = {}; if (isQ) list.forEach(r => perJob[keyOf(r.job)] = (perJob[keyOf(r.job)] || 0) + 1);
-  const rows = list.slice(0, 500).map((r, i) => `${isQ && (i === 0 || keyOf(list[i - 1].job) !== keyOf(r.job)) ? `<tr class="job-grp"><td colspan="8">Job ${esc(r.job || '(no job #)')} <span class="muted">· ${perJob[keyOf(r.job)]} serial${perJob[keyOf(r.job)] > 1 ? 's' : ''}</span></td></tr>` : ''}<tr class="${UI.flash === r.id ? 'flash' : ''}">
+  const rows = list.slice(0, 500).map((r, i) => `${isQ && (i === 0 || keyOf(list[i - 1].job) !== keyOf(r.job)) ? `<tr class="job-grp"><td colspan="9">Job ${esc(r.job || '(no job #)')} <span class="muted">· ${perJob[keyOf(r.job)]} serial${perJob[keyOf(r.job)] > 1 ? 's' : ''}</span></td></tr>` : ''}<tr class="${UI.flash === r.id ? 'flash' : ''}">
       <td class="num muted">${isQ ? i + 1 : list.length - i}</td><td class="num">${esc(r.ts.slice(5, 16).replace(' ', '  '))}</td><td>${esc(r.job)}</td><td>${esc(r.skid)}</td>
-      ${isQ ? '' : `<td>${esc(r.name)}</td>`}<td class="mono"><b>${esc(r.serial)}</b></td>${isQ ? `<td class="qr-desc-cell"><button type="button" class="linkish qr-desc" data-act="qr-desc" data-id="${r.id}" title="Edit description">${r.desc ? esc(r.desc) : '<span class="muted">Add</span>'}</button></td>` : ''}<td class="muted">${esc(r.by || '')}</td>
+      ${isQ ? '' : `<td>${esc(r.name)}</td>`}<td class="mono"><b>${esc(r.serial)}</b></td>${isQ ? `<td class="qr-desc-cell"><button type="button" class="linkish qr-desc" data-act="qr-desc" data-id="${r.id}" title="Edit description">${r.desc ? esc(r.desc) : '<span class="muted">Add</span>'}</button></td>
+      <td class="qr-desc-cell"><button type="button" class="linkish qr-desc" data-act="qr-ship" data-id="${r.id}" title="Building it shipped to">${r.ship ? `<b>Bldg ${esc(r.ship)}</b>${r.shipDate ? ` <span class="muted small">${esc(shortDate(r.shipDate))}</span>` : ''}` : '<span class="muted">Not shipped</span>'}</button></td>` : ''}<td class="muted">${esc(r.by || '')}</td>
       <td style="text-align:right"><button class="btn ghost sm danger" type="button" data-act="log-del" data-kind="${kind}" data-id="${r.id}" aria-label="Delete ${esc(r.serial)}">${ICON.x}</button></td></tr>`).join('');
   return `<div class="panel flush">
     <div class="panel-head"><h3>${isQ ? 'Skid serials' : 'Component serials'} <span class="pill info num">${list.length}${list.length !== total ? ` of ${total}` : ''}</span></h3>
       <input type="search" id="${kind}Search" placeholder="Search serial, job, skid" value="${esc(isQ ? UI.skidQ : UI.compQ)}" style="width:220px">
       <button class="chip" type="button" data-act="log-scope" data-kind="${kind}" aria-pressed="${!all}">${jk ? 'This job only' : 'All jobs'}</button>
     </div>
-    <div class="table-wrap">${list.length ? `<table class="grid"><thead><tr><th>#</th><th>Time</th><th>Job #</th><th>Skid</th>${isQ ? '' : '<th>Designation</th>'}<th>Serial</th>${isQ ? '<th>Description</th>' : ''}<th>By</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+    <div class="table-wrap">${list.length ? `<table class="grid"><thead><tr><th>#</th><th>Time</th><th>Job #</th><th>Skid</th>${isQ ? '' : '<th>Designation</th>'}<th>Serial</th>${isQ ? '<th>Description</th><th>Shipped to</th>' : ''}<th>By</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
       : `<div class="empty"><b>No serials ${jk && !all ? `for job ${esc(S.active.job)} ` : ''}yet</b>Scan a QR code or type a serial and press Enter.</div>`}</div>
   </div>`;
 }
@@ -1775,6 +1818,11 @@ function renderSkid() {
         <button class="btn big" type="button" data-act="cam" data-target="qrSerial">${ICON.cam} Camera</button>
         <button class="btn big primary" type="submit">${ICON.plus} Add</button></div>
         <div id="qrDup"></div>
+        <div class="row qr-shipbar">
+          <label class="field" for="qrShipB" style="flex:0 1 200px"><span>Shipped to building #</span><input id="qrShipB" type="text" inputmode="numeric" placeholder="e.g. 12" autocomplete="off"></label>
+          <button class="btn" type="button" data-act="qr-ship-all">Mark ${S.active.skid ? `skid ${esc(S.active.skid)}` : S.active.job ? `job ${esc(S.active.job)}` : 'the active skid'} shipped</button>
+          <span class="muted small">Sets the building on every serial for the active ${S.active.skid ? 'job and skid' : 'job'} that isn’t marked yet. Change one row by tapping its Shipped to cell.</span>
+        </div>
       </form>
       ${logTable('qr')}
     </div>`;
@@ -5610,6 +5658,26 @@ const TQ_ACT = {
   'tq-print': () => tqRecordPrint(),
   'tq-xlsx': () => download(torqueWorkbook(), FILES.torque),
   'tq-chart-import': () => { const f = $('#tqFile'); f.value = ''; f.click(); },
+  'qr-ship': b => {
+    const r = S.qr.find(x => x.id === b.dataset.id); if (!r) return;
+    const td = b.closest('td');
+    td.innerHTML = `<input type="text" class="qr-desc-in" inputmode="numeric" value="${esc(r.ship || '')}" placeholder="Bldg #" aria-label="Building ${esc(r.serial)} shipped to" style="min-width:90px">`;
+    const inp = td.querySelector('input'); inp.focus(); inp.select();
+    let done = false;
+    const save = keep => { if (done) return; done = true; if (keep) { const v = inp.value.trim().replace(/^bldg\.?\s*/i, ''); if (v !== (r.ship || '')) { if (v) { r.ship = v; if (!r.shipDate) r.shipDate = today(); } else { delete r.ship; delete r.shipDate; } r.updatedAt = Date.now(); commit('qr'); } } renderCurrent(); };
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save(true); } else if (e.key === 'Escape') save(false); });
+    inp.addEventListener('blur', () => save(true));
+  },
+  'qr-ship-all': () => {
+    const bl = ($('#qrShipB').value || '').trim().replace(/^bldg\.?\s*/i, '');
+    if (!bl) { toast('Enter the building number first.', { kind: 'bad' }); return $('#qrShipB').focus(); }
+    if (!S.active.job) { toast('Set the job # in the yellow bar first.', { kind: 'bad' }); return $('#actJob').focus(); }
+    const rows = S.qr.filter(r => keyOf(r.job) === keyOf(S.active.job) && (!S.active.skid || keyOf(r.skid) === keyOf(S.active.skid)) && !r.ship);
+    if (!rows.length) return toast(`Every serial for ${S.active.job}${S.active.skid ? ' · ' + S.active.skid : ''} is already marked shipped.`);
+    const t = Date.now(); rows.forEach(r => { r.ship = bl; r.shipDate = today(); r.updatedAt = t; });
+    commit('qr'); renderCurrent();
+    toast(`Marked ${rows.length} serial${rows.length > 1 ? 's' : ''} shipped to building ${bl}.`, { kind: 'ok', action: 'Undo', onAction: () => { rows.forEach(r => { delete r.ship; delete r.shipDate; r.updatedAt = Date.now(); }); commit('qr'); renderCurrent(); } });
+  },
   'qr-desc': b => {
     const r = S.qr.find(x => x.id === b.dataset.id); if (!r) return;
     const td = b.closest('td');
@@ -6691,7 +6759,7 @@ function renderLookup() {
         <div class="${c.open ? 'attn' : ''}"><b class="num">${job ? c.open : '–'}</b><span>${job ? `Open punch items · ${c.closed} closed` : 'No test packet'}</span></div>
         <div><b class="num">${jhasForJob(k).length}</b><span>Crew JHAs on file</span></div>
       </div>
-      ${lkTable('Skid serials', ['Time', 'Skid', 'Serial', 'Description', 'By'], qr.map(r => [r.ts.slice(0, 16), r.skid, `<span class="mono"><b>${esc(r.serial)}</b></span>`, r.desc || '', r.by]))}
+      ${lkTable('Skid serials', ['Time', 'Skid', 'Serial', 'Description', 'Shipped to', 'By'], qr.map(r => [r.ts.slice(0, 16), r.skid, `<span class="mono"><b>${esc(r.serial)}</b></span>`, r.desc || '', r.ship ? `Bldg ${r.ship}${r.shipDate ? ' · ' + shortDate(r.shipDate) : ''}` : '', r.by]))}
       ${lkTable('Component serials', ['Time', 'Skid', 'Designation', 'Serial', 'By'], comp.map(r => [r.ts.slice(0, 16), r.skid, r.name, `<span class="mono"><b>${esc(r.serial)}</b></span>`, r.by]))}
       ${lkTable('Test packages', ['Equipment', 'Started', 'Forms complete', 'Fails'], (S.pkgs || []).filter(p => keyOf(p.job) === k).map(p => { const sts = p.forms.filter(x => PK_FORMS[x.f].kind !== 'cover').map(x => pkStat(p, x)); return [`${p.equip} (${p.typeName})`, p.created.slice(0, 10), `${sts.filter(st => pkResult(st) === 'Pass').length} of ${sts.length}`, String(sts.reduce((n, st) => n + st.fails, 0))]; }))}
       ${lkTable('Torque log', ['Time', 'Skid', 'Equipment', 'Device', 'Connection', 'Spec', 'Actual', 'Result', 'By'], S.torque.filter(e => keyOf(e.job) === k).sort((a, b) => a.ts.localeCompare(b.ts)).map(e => [e.ts.slice(0, 16), e.skid, e.equip, e.device, e.point || '', tqSpecText(e), `${tqFmt(tqNum(e.actual))} ${e.unit || ''}`, tqPill(e) || '', e.by]))}
@@ -6899,9 +6967,23 @@ $('#fileImport').addEventListener('change', async e => {
     (await f.text()).split(/\r?\n/).filter(Boolean).forEach(l => ws.addRow(l.match(/("([^"]|"")*"|[^,]*)(,|$)/g).slice(0, -1).map(x => x.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"'))));
     buf = await wb.xlsx.writeBuffer();
   } else buf = await f.arrayBuffer();
-  const n = await importXlsx(buf, kind);
+  const r = await readLogRows(buf, kind);
+  if (r.err) return toast(r.err, { kind: 'bad' });
+  const here = (kind === 'qr' ? S.qr : S.comp).length;
+  const add = () => { const n = mergeLogRows(kind, r.recs); renderAll(); toast(n ? `Added ${n} row${n > 1 ? 's' : ''} from ${f.name}.` : `Nothing new in ${f.name}; everything in it is already here.`, { kind: n ? 'ok' : '' }); };
+  if (!here) return add();
+  // the device already has rows: replace them with the file, or only add what's new
+  UI.loadPick = { kind, recs: r.recs, name: f.name, add };
+  $('#loadDlgText').innerHTML = `<b>${esc(f.name)}</b> has <b>${r.recs.length}</b> row${r.recs.length === 1 ? '' : 's'}. This ${isAppleTouch() ? 'iPad' : 'device'} has <b>${here}</b>.`;
+  $('#loadDlg').showModal();
+});
+$('#loadDlg').addEventListener('close', () => {
+  const L = UI.loadPick, v = $('#loadDlg').returnValue; UI.loadPick = null; $('#loadDlg').returnValue = '';
+  if (!L || !v) return;
+  if (v === 'add') return L.add();
+  const res = replaceLogRows(L.kind, L.recs); const key = L.kind === 'qr' ? 'qr' : 'comp';
   renderAll();
-  toast(n ? `Loaded ${n} new row${n > 1 ? 's' : ''} from ${f.name}.` : `No new rows in ${f.name}; everything in it is already here.`, { kind: n ? 'ok' : '' });
+  toast(`This list now matches ${L.name}: ${res.count} row${res.count === 1 ? '' : 's'}${res.removed.length ? `, ${res.removed.length} removed` : ''}.`, { kind: 'ok', action: 'Undo', onAction: () => { S[key] = res.before; res.removed.forEach(x => { delete S.deleted[x.id]; x.updatedAt = Date.now(); }); commit(L.kind); renderAll(); } });
 });
 
 // ============================================================
