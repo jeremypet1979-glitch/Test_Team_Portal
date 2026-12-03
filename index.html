@@ -1294,7 +1294,9 @@ function logSheet(wb, name, tableName, headers, widths, rows) {
 const qrOrder = (a, b) => String(a.job || '').trim().localeCompare(String(b.job || '').trim(), undefined, { numeric: true, sensitivity: 'base' }) || b.ts.localeCompare(a.ts);
 function qrWorkbook(list) {
   const wb = new ExcelJS.Workbook(); wb.creator = 'Shop Floor Portal';
-  const rows = [...list].sort((a, b) => String(a.job || '').trim().localeCompare(String(b.job || '').trim(), undefined, { numeric: true, sensitivity: 'base' }) || a.ts.localeCompare(b.ts)).map(r => [r.ts, r.job, r.skid, r.serial, r.by || '', r.desc || '', r.ship || '', r.shipDate || '']);
+  // saved order: shipped-to building ascending (numbers as numbers, not shipped last), then job #, then scan time
+  const nat = (x, y) => String(x || '').trim().localeCompare(String(y || '').trim(), undefined, { numeric: true, sensitivity: 'base' });
+  const rows = [...list].sort((a, b) => (!a.ship - !b.ship) || nat(a.ship, b.ship) || nat(a.job, b.job) || a.ts.localeCompare(b.ts)).map(r => [r.ts, r.job, r.skid, r.serial, r.by || '', r.desc || '', r.ship || '', r.shipDate || '']);
   logSheet(wb, 'Job_QR_Log', 'JobQRLogTable', ['Timestamp', 'JobNumber', 'EquipmentOrSkidNumber', 'QRSerial', 'ScannedBy', 'EquipmentDescription', 'ShippedToBuilding', 'ShipDate'], [20, 16, 24, 30, 12, 36, 18, 12], rows);
   return wb;
 }
